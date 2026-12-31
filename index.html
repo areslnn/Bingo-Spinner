@@ -162,6 +162,52 @@
         #card_template, #svg_card_template, #svg_barcode_template {
             display: none;
         }
+
+        #player_wrapper, body[data-view="player card"] .top {
+            display: none;
+        }
+        body[data-view="player card"] #player_wrapper {
+            display: block;
+            text-align: center;
+            width: 94vw;
+            font-size: clamp(1rem, 4vw, 1.4rem);
+        }
+        #player_title {
+            font-size: 1.2em;
+            margin: 0.5em 0;
+        }
+        #player_grid:empty {
+            display: none;
+        }
+        #player_grid {
+            display: grid;
+            grid-template-columns: repeat(5, 1fr);
+            width: min(92vw, 76vh, 36rem);
+            margin: 1rem auto;
+            border: 1px solid black;
+        }
+        #player_grid button {
+            aspect-ratio: 1;
+            min-height: 44px;
+            padding: 0;
+            border: 1px solid black;
+            color: black;
+            background: white;
+            font: min(7vw, 6vh, 3rem) serif;
+            touch-action: manipulation;
+        }
+        #player_grid button[aria-pressed="true"] {
+            background: lightgreen;
+            text-decoration: line-through;
+        }
+        #player_share {
+            margin-top: 1rem;
+        }
+        #player_url {
+            width: min(90%, 34rem);
+            padding: 0.5rem;
+            font-size: 1rem;
+        }
     </style>
 
     <div class='top left'>
@@ -241,6 +287,7 @@
                 <div>
                     <button id='svg_button'>Svg</button>
                     <button id='print_button'>Print</button>
+                    <a id='printer_player_link' hidden>Open player card</a>
                 </div>
                 <div>
                     <label>print with barcode: </label><input id="Print_Option_Barcode" type="checkbox" checked></input>
@@ -271,6 +318,7 @@
                 <input id="loader_flip_card" type="checkbox"></input>
             </div>
             <div id="barcode_video" style="display: grid;"></div>
+            <a id='loader_player_link' hidden>Open player card</a>
             <div id="loader_card" style="display: grid;place-content: center;"></div>
         </div>
     </div>
@@ -300,6 +348,18 @@
             <label>smaller card id (for issue on mobile): </label><input id="Batch_Option_Small_Card_ID" type="checkbox" ></input>
         </div>
     </div>
+
+    <main id="player_wrapper">
+        <h1 id="player_title" role="status"></h1>
+        <div id="player_hint">Tap a number to mark or unmark it.</div>
+        <div id="player_grid"></div>
+        <a href="#">Back to Bingo</a>
+        <details id="player_share">
+            <summary>Share card link</summary>
+            <p><input id="player_url" aria-label="Player link" readonly></p>
+            <div id="player_barcode"></div>
+        </details>
+    </main>
 
     <div id='cards_wrapper'>
     </div>
@@ -474,7 +534,8 @@
             Cards: 'cards editor',
             Printer: 'card printer',
             Verify: 'card verify and loader',
-            Batch: 'batch card printer'
+            Batch: 'batch card printer',
+            Player: 'player card'
         };
         Object.freeze(View_states);
 
@@ -864,6 +925,7 @@
                 document.body.dataset.view=View_states.Verify;
                 let loader_card = document.getElementById('loader_card');
                 loader_card.innerHTML = "";
+                document.getElementById('loader_player_link').hidden = true;
                 stop_barcode_scanner();
             }
 
@@ -1867,6 +1929,7 @@
                 if (cards.length === 0) {
                     let card_viewer = document.getElementById('card_viewer');
                     card_viewer.textContent = "No card added yet";
+                    document.getElementById('printer_player_link').hidden = true;
                 } else {
                     this.index = 0;
                     this.load(cards[0]);
@@ -1875,6 +1938,7 @@
 
             load(card){
                 let [card_id_str, card_content_factory] = card;
+                Player.set_link('printer_player_link', card_id_str);
                 if (card_id_str == "")
                     card_id_str = this.bingo.cards.serializer.to_card_id(card_content_factory);
 
@@ -2172,9 +2236,10 @@
                 this.init_ui();
             }
 
-            display_card(arr){
+            display_card(arr, card_id){
                 //  TODO: support other cards type, for now assume 5x5
                 let flipped = document.getElementById('loader_flip_card').checked;
+                Player.set_link('loader_player_link', flipped ? "" : card_id);
                 arr = arr.slice(0,25);
                 if (flipped){
                     arr = this.bingo.cards.arr_2d_flip(arr, 5);
@@ -2198,8 +2263,9 @@
             init_ui(){
                 let loader_button = document.getElementById("loader_button");
                 loader_button.onclick = ()=>{
-                    let arr = this.bingo.cards.serializer.from_card_id(document.getElementById("card_loader").value);
-                    this.display_card(arr)
+                    let card_id = document.getElementById("card_loader").value;
+                    let arr = this.bingo.cards.serializer.from_card_id(card_id);
+                    this.display_card(arr, card_id)
                 }
 
                 let start_scanner_button = document.getElementById("start_scanner_button");
@@ -2213,7 +2279,97 @@
                 }
             }
         }
+
+        class Player {
+            constructor(bingo){
+                this.bingo = bingo;
+                this.viewport = document.createElement("meta");
+                this.viewport.name = "viewport";
+                this.viewport.content = "width=device-width, initial-scale=1";
+                window.addEventListener("hashchange", () => this.show());
+                this.show();
+            }
+
+            static valid(card_id){
+                // Bound the shuffle to the app's three-digit number selector.
+                const match = /^CS[BC]?(\d{2,3})-\d{1,16}$/i.exec(card_id);
+                return match && Number(match[1]) >= 25;
+            }
+
+            static set_link(element_id, card_id){
+                const link = document.getElementById(element_id);
+                link.hidden = !Player.valid(card_id);
+                if(!link.hidden) link.href = "#card=" + card_id;
+            }
+
+            show(){
+                const prefix = "#card=";
+                const body = document.body;
+                if(!location.hash.startsWith(prefix)){
+                    if(body.dataset.view === View_states.Player){
+                        body.dataset.view = this.previous_view;
+                        this.viewport.remove();
+                    }
+                    return;
+                }
+                if(body.dataset.view !== View_states.Player){
+                    this.previous_view = body.dataset.view;
+                    body.dataset.view = View_states.Player;
+                    document.head.appendChild(this.viewport);
+                    this.bingo.url.hash = "";
+                }
+
+                const card_id = location.hash.slice(prefix.length);
+                const grid = document.getElementById("player_grid");
+                const title = document.getElementById("player_title");
+                const share = document.getElementById("player_share");
+                share.open = false;
+                if(grid.dataset.cardId === card_id) return;
+                grid.dataset.cardId = card_id;
+                grid.replaceChildren();
+                const valid = Player.valid(card_id);
+                document.getElementById("player_hint").hidden = !valid;
+                share.hidden = true;
+                if(!valid){
+                    title.textContent = "Invalid card link. Check the printed card ID.";
+                    return;
+                }
+
+                title.textContent = "Card ID: " + card_id;
+                // Player marks are local to this card and never call the host's spinner.
+                for(const number of this.bingo.cards.serializer.from_card_id(card_id)){
+                    const button = document.createElement("button");
+                    button.textContent = number;
+                    button.setAttribute("aria-pressed", "false");
+                    button.onclick = () => button.setAttribute("aria-pressed", button.getAttribute("aria-pressed") !== "true");
+                    grid.appendChild(button);
+                }
+                if(location.protocol === "https:" || location.protocol === "http:"){
+                    this.share_link();
+                    share.hidden = false;
+                }
+            }
+
+            share_link(){
+                // The card ID already contains the amount. Only share the page and card.
+                const url = new URL(location.href);
+                url.search = url.username = url.password = "";
+                const link = document.getElementById("player_url");
+                link.value = url.href;
+                link.onclick = () => link.select();
+                const container = document.getElementById("player_barcode");
+                container.replaceChildren();
+                const barcode = new Barcode();
+                if(!Array.from(url.href).every(char => barcode.code128.b[char])) return;
+                const svg = barcode.dashArrayToSVG(barcode.textToCode128B(url.href));
+                svg.setAttribute("viewBox", "-10 0 340 50");
+                svg.style.margin = "0";
+                svg.style.width = "min(100%, 80rem)";
+                container.appendChild(svg);
+            }
+        }
         bingo = new Bingo();
+        new Player(bingo);
 
         if ('serviceWorker' in navigator) {
             navigator.serviceWorker.register("sw-offline.js");
@@ -2263,7 +2419,7 @@
                     // reset regex
                     format_regex.lastIndex = 0;
                     let arr = bingo.cards.serializer.from_card_id(code);
-                    bingo.loader.display_card(arr);
+                    bingo.loader.display_card(arr, code);
                     stop_barcode_scanner();
                 }
             }
